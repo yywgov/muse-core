@@ -136,6 +136,28 @@ func (s *Service) releaseTunDup() {
 // TunAdapterName names the Windows TUN adapter (and, in package engine, its description).
 const TunAdapterName = "Chuanyun"
 
+// buildRuntime is the runtime part of a config, the same for Start, HotReload and 「查看配置」:
+// Android's TUN fd, the Windows adapter name, and the control-API address (a missing port falls
+// back to the default, as the app expects). maskSecret hides the API key in a rendered config.
+func buildRuntime(st options.Settings, fd int, maskSecret bool) options.Runtime {
+	rt := options.Runtime{TunFD: fd}
+	if runtime.GOOS == "windows" {
+		rt.TunDevice = TunAdapterName
+	}
+	if st.EnableClashAPI {
+		port := st.ClashAPIPort
+		if port == 0 {
+			port = options.Defaults().ClashAPIPort
+		}
+		rt.ControllerAddr = "127.0.0.1:" + strconv.Itoa(int(port))
+		rt.Secret = st.ClashAPISecret
+		if maskSecret {
+			rt.Secret = "******" // never shown
+		}
+	}
+	return rt
+}
+
 // SetTunFD hands the core the TUN the Android VPN service built (0: none).
 func (s *Service) SetTunFD(fd int) { s.tunFD.Store(int32(fd)) }
 
@@ -339,6 +361,9 @@ func (s *Service) startLocked(in *hcore.StartRequest) *hcore.CoreInfoResponse {
 		return s.setState(hcore.CoreStates_STOPPED, hcore.MessageType_ERROR_BUILDING_CONFIG, err.Error())
 	}
 	s.logUnsupported(p)
+	for _, w := range s.settings.Warnings(p) {
+		s.log(hcore.LogLevel_WARNING, "compat: "+w)
+	}
 	s.eng.Apply(parsed)
 	s.adopt(in, p)
 	s.syncSystemProxy(true)
@@ -377,18 +402,7 @@ var proxyErr = regexp.MustCompile(`^proxy (\d+): (.*)$`)
 // ("proxy N: ...") is moved to Unsupported and the config rebuilt, so one bad node does not stop
 // the whole profile.
 func (s *Service) buildAndParse(p *profile.Profile) (any, error) {
-	rt := options.Runtime{TunFD: s.tunDup}
-	if runtime.GOOS == "windows" {
-		rt.TunDevice = TunAdapterName
-	}
-	if s.settings.EnableClashAPI {
-		port := s.settings.ClashAPIPort
-		if port == 0 {
-			port = options.Defaults().ClashAPIPort
-		}
-		rt.ControllerAddr = "127.0.0.1:" + strconv.Itoa(int(port))
-		rt.Secret = s.settings.ClashAPISecret
-	}
+	rt := buildRuntime(s.settings, s.tunDup, false)
 	for attempt := 0; attempt <= len(p.Proxies); attempt++ {
 		buf, err := options.Build(p, s.settings, rt)
 		if err != nil {
