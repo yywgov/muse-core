@@ -138,7 +138,7 @@ func TestBuildSettingsMapping(t *testing.T) {
 			t.Errorf("logLevel(%q)=%q want %q", in, got, want)
 		}
 	}
-	for in, want := range map[string]string{"mixed": "mixed", "gvisor": "gvisor", "system": "system", "": "mixed", "lwip": "mixed"} {
+	for in, want := range map[string]string{"mixed": "mixed", "gvisor": "gvisor", "system": "system", "mips": "mips", "MIPS": "mips", "": "mixed", "lwip": "mixed"} {
 		if got := tunStack(in); got != want {
 			t.Errorf("tunStack(%q)=%q want %q", in, got, want)
 		}

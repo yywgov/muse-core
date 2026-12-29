@@ -54,6 +54,13 @@ type Settings struct {
 	// app's rule list. Kept raw: a list this core cannot read never fails the settings.
 	Region       string          `json:"region"`
 	RouteRuleRaw json.RawMessage `json:"route-rule"`
+	// 穿云 1.41.0: the app's extra options that mihomo can apply (same keys the main core reads)
+	MuseHosts     map[string]string `json:"muse-hosts"`
+	MuseNodeRules []MuseNodeRule    `json:"muse-node-rules"`
+	EnableFakeDNS bool              `json:"enable-fake-dns"`
+	// Sent by the app but not applicable to mihomo: reported by Warnings (never ignored silently)
+	TlsTricks        TlsTricks `json:"tls-tricks"`
+	BalancerStrategy string    `json:"balancer-strategy"`
 }
 
 // Routes maps the app's rule list (rules.go); an unreadable list maps to nothing (logged by the caller).
@@ -116,7 +123,7 @@ func Defaults() Settings {
 		DirectDNS:       "1.1.1.1",
 		TestURL:         "http://cp.cloudflare.com/",
 		TestIntervalSec: 600,
-		TunStack:        "mixed",
+		TunStack:        "mips", // mihomo's default stack (the app picks gvisor for 标准内核, mips for this one)
 		MTU:             9000,
 		StrictRoute:     true,
 	}
@@ -202,6 +209,8 @@ func tunStack(s string) string {
 		return "system"
 	case "gvisor":
 		return "gvisor"
+	case "mips":
+		return "mips"
 	}
 	return "mixed"
 }
@@ -241,12 +250,23 @@ func Build(p *profile.Profile, s Settings, rt Runtime) ([]byte, error) {
 	if !s.AllowLAN {
 		cfg["bind-address"] = "127.0.0.1"
 	}
+	if hosts := s.hosts(); len(hosts) > 0 {
+		cfg["hosts"] = hosts
+	}
 	if rt.ControllerAddr != "" {
 		cfg["external-controller"] = rt.ControllerAddr
 		cfg["secret"] = rt.Secret
 	}
 	plan, _ := s.Routes()
-	if plan.Process {
+	nodeRules := s.NodeRules(p)
+	usesProcess := plan.Process
+	for _, r := range nodeRules {
+		if strings.HasPrefix(r, "PROCESS-") {
+			usesProcess = true
+			break
+		}
+	}
+	if usesProcess {
 		// only looked up for the rules that name apps
 		cfg["find-process-mode"] = "strict"
 	}
@@ -261,10 +281,16 @@ func Build(p *profile.Profile, s Settings, rt Runtime) ([]byte, error) {
 	for _, d := range directNS {
 		pinned = append(pinned, directOut(fmt.Sprint(d)))
 	}
+	// 穿云 1.41.0: Fake-IP only changes anything in TUN mode (as the app says); local networks,
+	// time servers and connectivity checks keep real addresses.
+	enhanced := "redir-host"
+	if s.EnableTun && s.EnableFakeDNS {
+		enhanced = "fake-ip"
+	}
 	dns := map[string]any{
 		"enable":        true,
 		"ipv6":          ipv6(s.IPv6Mode),
-		"enhanced-mode": "redir-host",
+		"enhanced-mode": enhanced,
 		// the remote DNS follows the rules (through the node for the rest of the world), like the
 		// main core sends it through the main group; node addresses use the direct DNS
 		"respect-rules":           true,
@@ -272,6 +298,9 @@ func Build(p *profile.Profile, s Settings, rt Runtime) ([]byte, error) {
 		"proxy-server-nameserver": directNS,
 		"direct-nameserver":       pinned,
 		"default-nameserver":      bootstrap,
+	}
+	if enhanced == "fake-ip" {
+		dns["fake-ip-filter"] = fakeIPFilter()
 	}
 	if len(plan.DirectDNS) > 0 {
 		policy := map[string]any{}
@@ -392,7 +421,12 @@ func Build(p *profile.Profile, s Settings, rt Runtime) ([]byte, error) {
 	}
 	cfg["proxy-groups"] = groups
 
-	rules := make([]any, 0, len(p.Rules)+3)
+	rules := make([]any, 0, len(p.Rules)+len(plan.Rules)+len(nodeRules)+5)
+	// 指定节点 goes right at the top, before every other rule (the main core places it right after
+	// its sniff / DNS-hijack rules), so it wins over the app's rules and the subscription's
+	for _, r := range nodeRules {
+		rules = append(rules, r)
+	}
 	if s.BypassLAN {
 		rules = append(rules, "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve", "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 			"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve", "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve")

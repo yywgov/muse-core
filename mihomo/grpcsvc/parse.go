@@ -86,12 +86,17 @@ func (s *Service) renderConfig(path string) *hcore.ParseResponse {
 	}
 	s.mu.Lock()
 	st := s.settings
-	s.mu.Unlock()
-	rt := options.Runtime{}
-	if st.EnableClashAPI {
-		rt.ControllerAddr = fmt.Sprintf("127.0.0.1:%d", st.ClashAPIPort)
-		rt.Secret = "******" // never shown
+	fd := 0
+	if int(s.tunFD.Load()) > 0 {
+		fd = s.tunDup
+		if fd <= 0 {
+			fd = int(s.tunFD.Load())
+		}
 	}
+	s.mu.Unlock()
+	// 穿云 1.41.0: the rendered config uses the same runtime as the running core (Android TUN fd,
+	// Windows adapter name, controller port fallback), so 「查看配置」 matches what runs.
+	rt := buildRuntime(st, fd, true)
 	out, err := options.Build(p, st, rt)
 	if err != nil {
 		return parseFailed(err)
